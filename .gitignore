@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+.venv/
+
+# Environment
+.env
+
+# Tools
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# IDE
+.idea/
+.vscode/
+
+# Claude
+.claude/
+
+# Build artifacts
+*.egg-info/
+
+# Docs/scratch
+context.txt
+implementation_plan.md
+"Sr. Software Engineering Assignment at Portcast.docx (1).pdf"

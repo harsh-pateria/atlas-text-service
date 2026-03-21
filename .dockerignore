@@ -1,0 +1,16 @@
+.git/
+.env
+*.pyc
+__pycache__/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.venv/
+.mypy_cache/
+.ruff_cache/
+docker-compose*.yml
+.dockerignore
+context.txt
+implementation_plan.md
+Sr. Software Engineering Assignment at Portcast.docx (1).pdf

@@ -1,0 +1,28 @@
+services:
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: test-runner
+    environment:
+      # Config values that config.py expects — unit tests don't connect to DB/Redis
+      # but pydantic-settings validates the field on import, so we need a valid DSN.
+      DATABASE_URL: postgresql+asyncpg://atlas:atlas@localhost:5432/atlas_text_service_test
+      REDIS_URL: redis://localhost:6379/1
+      DEBUG: "false"
+      # Disable Ryuk (testcontainers garbage-collector sidecar) which cannot
+      # connect back to the host when running inside a Docker container.
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+      TESTCONTAINERS_HOST_OVERRIDE: "localhost"
+    # Mount Docker socket so testcontainers can spin up real postgres/redis
+    # containers for integration tests.
+    # Run as root so testcontainers can access the Docker socket.
+    # This is a test-only container — the production image still uses appuser.
+    user: root
+    # Host network: the test process shares the host's network stack so it can
+    # reach the ports that testcontainers binds on 127.0.0.1 / the Docker bridge.
+    # (Linux only — not needed on macOS/Windows Docker Desktop.)
+    network_mode: host
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    # No depends_on — testcontainers manages its own containers.

@@ -1,0 +1,192 @@
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.api.dependencies import (
+    get_db_session,
+    get_dictionary_use_case,
+    get_fetch_use_case,
+    get_redis_cache,
+    get_search_use_case,
+)
+from src.api.schemas import (
+    DictionaryEntryResponse,
+    DictionaryResponse,
+    ErrorResponse,
+    FetchResponse,
+    HealthResponse,
+    ParagraphResponse,
+    SearchRequest,
+    SearchResponse,
+)
+from src.application.use_cases import (
+    FetchParagraphUseCase,
+    GetDictionaryUseCase,
+    SearchParagraphsUseCase,
+)
+from src.core.config import settings
+from src.domain.entities import (
+    DomainValidationError,
+    ExternalServiceUnavailableError,
+    Paragraph,
+)
+from src.infrastructure.cache.redis_client import RedisCache
+from src.infrastructure.database.repository import total_pages
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+def _paragraph_to_response(p: Paragraph) -> ParagraphResponse:
+    assert p.id is not None
+    assert p.created_at is not None
+    return ParagraphResponse(
+        id=p.id,
+        content=p.content,
+        word_count=p.word_count,
+        fetched_at=p.fetched_at,
+        created_at=p.created_at,
+    )
+
+
+@router.post(
+    "/fetch",
+    response_model=FetchResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Fetch and store a paragraph",
+    responses={503: {"model": ErrorResponse}},
+)
+async def fetch_paragraph(
+    use_case: FetchParagraphUseCase = Depends(get_fetch_use_case),
+) -> FetchResponse:
+    """Fetch one paragraph (50 sentences) from metaphorpsum.com, persist it,
+    and return it. Each call stores a new paragraph."""
+    try:
+        paragraph = await use_case.execute()
+    except ExternalServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    return FetchResponse(paragraph=_paragraph_to_response(paragraph))
+
+
+@router.post(
+    "/search",
+    response_model=SearchResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Search stored paragraphs",
+    responses={422: {"model": ErrorResponse}},
+)
+async def search_paragraphs(
+    body: SearchRequest,
+    use_case: SearchParagraphsUseCase = Depends(get_search_use_case),
+) -> SearchResponse:
+    """Search paragraphs using full-text search.
+
+    - **words**: one or more search terms.
+    - **operator**: `AND` (all words must appear) or `OR` (any word suffices).
+    - **page** / **page_size**: pagination controls.
+    """
+    try:
+        paragraphs, total = await use_case.execute(
+            words=body.words,
+            operator=body.operator,
+            page=body.page,
+            page_size=body.page_size,
+        )
+    except DomainValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    return SearchResponse(
+        results=[_paragraph_to_response(p) for p in paragraphs],
+        total=total,
+        page=body.page,
+        page_size=body.page_size,
+        total_pages=total_pages(total, body.page_size),
+    )
+
+
+@router.get(
+    "/dictionary",
+    response_model=DictionaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get definitions for top-10 frequent words",
+)
+async def get_dictionary(
+    use_case: GetDictionaryUseCase = Depends(get_dictionary_use_case),
+) -> DictionaryResponse:
+    """Returns definitions for the top-10 most frequent (non-stop) words
+    across all stored paragraphs. Definitions are fetched from dictionaryapi.dev
+    and cached in Redis for 24 hours."""
+    pairs = await use_case.execute()
+
+    entries: list[DictionaryEntryResponse] = []
+    for wf, entry in pairs:
+        entries.append(
+            DictionaryEntryResponse(
+                word=wf.word,
+                frequency=wf.count,
+                phonetic=entry.phonetic if entry else None,
+                definitions=[
+                    {"part_of_speech": d.part_of_speech, "definition": d.definition, "example": d.example}  # type: ignore[arg-type]
+                    for d in (entry.definitions if entry else [])
+                ],
+            )
+        )
+
+    return DictionaryResponse(
+        entries=entries,
+        total_words_analyzed=len(pairs),
+    )
+
+
+@router.get(
+    "/health",
+    response_model=HealthResponse,
+    summary="Service health check",
+    responses={503: {"model": HealthResponse}},
+)
+async def health_check(
+    session: AsyncSession = Depends(get_db_session),
+    cache: RedisCache = Depends(get_redis_cache),
+) -> HealthResponse:
+    """Returns the health of the service and its dependencies."""
+    # Verify DB connectivity
+    db_status: str = "ok"
+    try:
+        await session.execute(text("SELECT 1"))
+    except Exception as exc:
+        logger.error("Health check DB failure: %s", exc)
+        db_status = "error"
+
+    cache_status = "ok" if await cache.is_available() else "unavailable"
+
+    if db_status == "error":
+        overall = "unhealthy"
+    elif cache_status == "unavailable":
+        overall = "degraded"
+    else:
+        overall = "healthy"
+
+    response = HealthResponse(
+        status=overall,  # type: ignore[arg-type]
+        version=settings.APP_VERSION,
+        database=db_status,  # type: ignore[arg-type]
+        cache=cache_status,  # type: ignore[arg-type]
+    )
+
+    if overall == "unhealthy":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=response.model_dump(),
+        )
+
+    return response
