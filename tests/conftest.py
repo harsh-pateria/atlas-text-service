@@ -39,6 +39,27 @@ from src.domain.interfaces import CachePort, DictionaryPort, TextFetcherPort
 
 
 # ---------------------------------------------------------------------------
+# Rate-limit isolation — disable per-IP counters for all tests.
+# All integration tests originate from 127.0.0.1, so without this they share
+# the same rate-limit window across test cases and trip the limit mid-session.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def disable_rate_limits():
+    """Disable slowapi rate limiting for the duration of each test.
+
+    All integration tests originate from 127.0.0.1, so without this they share
+    the same rate-limit window and trip the limit mid-session.
+    """
+    from src.api.limiter import limiter
+
+    limiter.enabled = False
+    yield
+    limiter.enabled = True
+
+
+# ---------------------------------------------------------------------------
 # Fake implementations for unit tests
 # ---------------------------------------------------------------------------
 
@@ -49,6 +70,17 @@ class FakeTextFetcher(TextFetcherPort):
 
     async def fetch_paragraph(self) -> str:
         return self._text
+
+
+class FailingTextFetcher(TextFetcherPort):
+    """Simulates a permanently unavailable upstream text service."""
+
+    async def fetch_paragraph(self) -> str:
+        from src.domain.entities import ExternalServiceUnavailableError
+
+        raise ExternalServiceUnavailableError(
+            "metaphorpsum", "connection refused (test simulation)"
+        )
 
 
 class FakeDictionaryClient(DictionaryPort):

@@ -1,6 +1,7 @@
+import asyncio
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,6 +12,7 @@ from src.api.dependencies import (
     get_redis_cache,
     get_search_use_case,
 )
+from src.api.limiter import limiter
 from src.api.schemas import (
     DictionaryEntryResponse,
     DictionaryResponse,
@@ -39,10 +41,18 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# Hard upper bounds on how long we wait for external calls.
+# These cover the tenacity retry window so a single hung upstream
+# cannot occupy a worker indefinitely.
+_FETCH_TIMEOUT_SECONDS = 45.0       # metaphorpsum: 30 s × 1 retry + buffer
+_DICTIONARY_TIMEOUT_SECONDS = 20.0  # dictionaryapi.dev: 10 s parallel + buffer
+
 
 def _paragraph_to_response(p: Paragraph) -> ParagraphResponse:
-    assert p.id is not None
-    assert p.created_at is not None
+    if p.id is None:
+        raise RuntimeError(f"Saved paragraph is missing id: {p!r}")
+    if p.created_at is None:
+        raise RuntimeError(f"Saved paragraph is missing created_at: {p!r}")
     return ParagraphResponse(
         id=p.id,
         content=p.content,
@@ -57,15 +67,32 @@ def _paragraph_to_response(p: Paragraph) -> ParagraphResponse:
     response_model=FetchResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Fetch and store a paragraph",
-    responses={503: {"model": ErrorResponse}},
+    responses={
+        429: {"description": "Rate limit exceeded"},
+        503: {"model": ErrorResponse},
+        504: {"description": "Upstream service timed out"},
+    },
 )
+@limiter.limit("10/minute")
 async def fetch_paragraph(
+    request: Request,
     use_case: FetchParagraphUseCase = Depends(get_fetch_use_case),
 ) -> FetchResponse:
     """Fetch one paragraph (50 sentences) from metaphorpsum.com, persist it,
-    and return it. Each call stores a new paragraph."""
+    and return it. Each call stores a new paragraph.
+
+    Rate limited to 10 requests per minute per IP to protect the upstream
+    metaphorpsum.com service.
+    """
     try:
-        paragraph = await use_case.execute()
+        paragraph = await asyncio.wait_for(
+            use_case.execute(), timeout=_FETCH_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Upstream text service did not respond in time.",
+        )
     except ExternalServiceUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -80,9 +107,14 @@ async def fetch_paragraph(
     response_model=SearchResponse,
     status_code=status.HTTP_200_OK,
     summary="Search stored paragraphs",
-    responses={422: {"model": ErrorResponse}},
+    responses={
+        422: {"model": ErrorResponse},
+        429: {"description": "Rate limit exceeded"},
+    },
 )
+@limiter.limit("60/minute")
 async def search_paragraphs(
+    request: Request,
     body: SearchRequest,
     use_case: SearchParagraphsUseCase = Depends(get_search_use_case),
 ) -> SearchResponse:
@@ -119,14 +151,28 @@ async def search_paragraphs(
     response_model=DictionaryResponse,
     status_code=status.HTTP_200_OK,
     summary="Get definitions for top-10 frequent words",
+    responses={
+        429: {"description": "Rate limit exceeded"},
+        504: {"description": "Upstream service timed out"},
+    },
 )
+@limiter.limit("20/minute")
 async def get_dictionary(
+    request: Request,
     use_case: GetDictionaryUseCase = Depends(get_dictionary_use_case),
 ) -> DictionaryResponse:
     """Returns definitions for the top-10 most frequent (non-stop) words
     across all stored paragraphs. Definitions are fetched from dictionaryapi.dev
     and cached in Redis for 24 hours."""
-    pairs = await use_case.execute()
+    try:
+        pairs = await asyncio.wait_for(
+            use_case.execute(), timeout=_DICTIONARY_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Dictionary service did not respond in time.",
+        )
 
     entries: list[DictionaryEntryResponse] = []
     for wf, entry in pairs:
@@ -152,9 +198,14 @@ async def get_dictionary(
     "/health",
     response_model=HealthResponse,
     summary="Service health check",
-    responses={503: {"model": HealthResponse}},
+    responses={
+        503: {"model": HealthResponse},
+        429: {"description": "Rate limit exceeded"},
+    },
 )
+@limiter.limit("120/minute")
 async def health_check(
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
     cache: RedisCache = Depends(get_redis_cache),
 ) -> HealthResponse:

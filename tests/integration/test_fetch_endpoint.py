@@ -7,7 +7,7 @@ a fake so no external HTTP call is made during testing.
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import FakeTextFetcher
+from tests.conftest import FailingTextFetcher, FakeTextFetcher
 
 
 @pytest.mark.integration
@@ -40,3 +40,16 @@ class TestFetchEndpoint:
         reported_count: int = body["paragraph"]["word_count"]
         actual_count = len(content.split())
         assert reported_count == actual_count
+
+    async def test_returns_503_when_fetcher_unavailable(
+        self, integration_app, async_client: AsyncClient
+    ) -> None:
+        """Verify the endpoint degrades to 503 when the upstream is unreachable."""
+        original = integration_app.state.text_fetcher
+        integration_app.state.text_fetcher = FailingTextFetcher()
+        try:
+            response = await async_client.post("/fetch")
+        finally:
+            integration_app.state.text_fetcher = original
+
+        assert response.status_code == 503

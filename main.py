@@ -7,7 +7,10 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pythonjsonlogger import jsonlogger
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
+from src.api.limiter import limiter
 from src.api.middleware import RequestIDMiddleware
 from src.api.routes import router
 from src.core.config import settings
@@ -78,6 +81,12 @@ def create_app() -> FastAPI:
         docs_url="/docs" if settings.DEBUG else None,
         redoc_url="/redoc" if settings.DEBUG else None,
     )
+
+    # Rate limiting — per-IP, in-memory store (single instance).
+    # For multi-replica deployments, swap the default MemoryStorage for
+    # slowapi's RedisStorage to share counters across pods.
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
 
     app.add_middleware(RequestIDMiddleware)
 

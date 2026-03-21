@@ -130,12 +130,23 @@ class GetDictionaryUseCase:
             cache_miss_words = top_words
 
         # Fetch all cache-miss definitions in parallel.
+        # return_exceptions=True prevents one failed lookup from cancelling the
+        # remaining parallel fetches — partial results are still returned.
         if cache_miss_words:
             fetched = await asyncio.gather(
                 *[self._dict_client.get_definition(wf.word) for wf in cache_miss_words],
-                return_exceptions=False,
+                return_exceptions=True,
             )
-            for wf, entry in zip(cache_miss_words, fetched):
+            for wf, entry_or_exc in zip(cache_miss_words, fetched):
+                if isinstance(entry_or_exc, BaseException):
+                    logger.warning(
+                        "Failed to fetch definition for word=%s: %s",
+                        wf.word,
+                        entry_or_exc,
+                    )
+                    results[wf.word] = None
+                    continue
+                entry = entry_or_exc  # DictionaryEntry | None
                 results[wf.word] = entry
                 if cache_available:
                     if entry is not None:

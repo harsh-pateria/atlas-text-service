@@ -16,6 +16,7 @@ A high-performance async Python backend that fetches, stores, searches, and defi
 - [Architecture](#architecture)
 - [Running Tests](#running-tests)
 - [Technical Decisions](#technical-decisions)
+- [Future Improvements](#future-improvements)
 - [AI Assistance Declaration](#ai-assistance-declaration)
 
 ---
@@ -423,6 +424,71 @@ Running as root inside a container means a compromised process has root privileg
 
 ### `pyproject.toml` vs `requirements.txt`
 `pyproject.toml` (PEP 517/518/621) consolidates project metadata, production dependencies, dev/test dependencies, and tool configuration (pytest, ruff, mypy) in one file. `requirements.txt` cannot separate dev from prod dependencies cleanly and lacks tool configuration support.
+
+---
+
+## Future Improvements
+
+The following improvements are production-ready additions that are out of scope for this assignment but would be required before a real-world deployment.
+
+---
+
+### Security
+
+| Improvement | Description | Priority |
+|---|---|---|
+| **Authentication & Authorization** | Add JWT or API-key authentication. Currently all endpoints are unauthenticated. Use `fastapi-users` or a custom `Depends(verify_token)` middleware. | High |
+| **Distributed Rate Limiting** | The current `slowapi` integration uses in-memory storage — limits are per-process and reset on restart. For multi-replica deployments, swap the storage backend to `slowapi.storage.RedisStorage` (we already have Redis). Limits: `/fetch` 10/min, `/dictionary` 20/min, `/search` 60/min. | High |
+| **CORS Policy** | No `CORSMiddleware` is configured. Any browser-based client will be blocked. Add `fastapi.middleware.cors.CORSMiddleware` with an explicit `allow_origins` list (never `"*"` in production). | High |
+| **Input Sanitization Hardening** | The FTS search path sanitizes words to `[a-z]` only, but query-parameter inputs on future endpoints would need explicit validation. Consider adding OWASP-recommended input validators as a global dependency. | Medium |
+| **Secrets Management** | `DATABASE_URL` and `REDIS_URL` contain credentials. In production, read these from a secrets manager (AWS Secrets Manager, HashiCorp Vault) rather than `.env` files or environment variables. | Medium |
+
+---
+
+### Reliability & Performance
+
+| Improvement | Description | Priority |
+|---|---|---|
+| **Request Queue & Backpressure** | Under heavy load, FastAPI workers queue requests indefinitely. Add `uvicorn --limit-concurrency` and a request-queue depth limit (e.g., Nginx `limit_conn`) to shed load gracefully instead of running out of memory. | High |
+| **Distributed Cache Lock (Thundering Herd)** | If 100 requests hit `/dictionary` simultaneously and Redis is cold, all 100 will fire the same 10 dictionary API calls in parallel. Fix with a Redis `SET NX PX` distributed lock: only the first request fetches; the rest wait and read from cache. | High |
+| **Database Connection Timeout** | `create_async_engine` has no `connect_args={"timeout": ...}` set. A hung PostgreSQL connection will stall a worker indefinitely. Add `connect_args={"server_settings": {"statement_timeout": "30000"}}`. | Medium |
+| **Connection Pool Sizing** | Pool size of 5 + max_overflow 10 = 15 max connections. Under 10 concurrent `/dictionary` calls (each hitting the word-frequency query), the pool exhausts. Tune `DATABASE_POOL_SIZE` based on `(workers × 2)`. | Medium |
+| **Read Replicas** | `/search` and `/dictionary` are read-heavy. Route them to a PostgreSQL read replica to reduce load on the primary. SQLAlchemy supports multiple engines via a custom `Session` factory. | Low |
+| **Async Cache Warming** | On startup, trigger a background task (`asyncio.create_task`) to pre-warm the dictionary cache for the current top-10 words so the first real request is fast. | Low |
+
+---
+
+### Observability
+
+| Improvement | Description | Priority |
+|---|---|---|
+| **Prometheus Metrics** | Add `prometheus-fastapi-instrumentator` to expose `/metrics`. Track: request latency histogram, error rate by endpoint, Redis cache hit/miss ratio, external API call durations. | High |
+| **OpenTelemetry Tracing** | Add `opentelemetry-sdk` + `opentelemetry-instrumentation-fastapi`. Traces propagate `X-Request-ID` (already generated) across DB, Redis, and HTTP spans. Essential for debugging latency in production. | High |
+| **Structured Error Alerting** | Route `ERROR` and `CRITICAL` log events to an alerting system (PagerDuty, Sentry). Currently errors are only logged to stdout. | Medium |
+| **Health Check Depth** | The current `/health` only checks DB connectivity with `SELECT 1` and Redis `PING`. Add a deeper check: verify the `paragraphs` table exists and a sample query runs within a time budget. | Low |
+
+---
+
+### Search & Data Quality
+
+| Improvement | Description | Priority |
+|---|---|---|
+| **Fuzzy / Phonetic Search** | PostgreSQL `pg_trgm` extension enables trigram similarity (`%` operator) for fuzzy matching ("colour" finds "color"). Useful when users make typos. | Medium |
+| **Relevance Ranking** | Current FTS returns results in `created_at DESC` order. Use `ts_rank(search_vector, query)` to order by relevance score. | Medium |
+| **Word Normalization** | `w.isalpha()` in the frequency query drops contractions ("it's", "don't") and hyphenated words ("self-aware"). Replace with `re.sub(r"[^a-z]", "", w.lower())` and filter empty strings. | Medium |
+| **Multilingual Support** | The `to_tsvector('english', ...)` config is hardcoded. If content could be non-English, detect language per-paragraph (`langdetect`) and store the config in the `paragraphs` table for accurate stemming. | Low |
+| **Deduplication** | Consecutive `/fetch` calls that happen to retrieve identical content (possible if upstream has low variation) store duplicate rows. Add a content hash column with a `UNIQUE` index to skip duplicate inserts. | Low |
+
+---
+
+### Developer Experience & Operations
+
+| Improvement | Description | Priority |
+|---|---|---|
+| **API Versioning** | The current API has no version prefix (`/v1/fetch`). Adding versioning from day one avoids breaking existing clients when the schema evolves. | High |
+| **OpenAPI Docs in Production** | `openapi_url` and `docs_url` are set to `None` unless `DEBUG=True`. Consider a read-only authenticated docs endpoint for internal users. | Low |
+| **Database Migrations CI Check** | Add a CI step that runs `alembic check` to detect if any ORM model changes are missing a migration file. Prevents silent schema drift. | Medium |
+| **Graceful Shutdown** | `uvicorn` supports `--graceful-timeout`. Currently in-flight requests during a rolling deployment may be terminated mid-response. Configure a `SIGTERM` handler that drains the request queue before exiting. | Medium |
 
 ---
 
