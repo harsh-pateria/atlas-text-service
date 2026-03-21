@@ -118,6 +118,8 @@ uvicorn main:app --reload
 
 Fetches one paragraph (50 sentences) from [metaphorpsum.com](http://metaphorpsum.com), persists it to PostgreSQL, and returns it. Each call stores a new independent paragraph.
 
+**Rate limit:** 10 requests / minute per IP.
+
 **Response `201 Created`:**
 
 ```json
@@ -133,7 +135,12 @@ Fetches one paragraph (50 sentences) from [metaphorpsum.com](http://metaphorpsum
 }
 ```
 
-**Error `503 Service Unavailable`:** Returned if metaphorpsum.com is unreachable after 3 retries.
+| Status | Condition |
+|---|---|
+| `201 Created` | Success |
+| `429 Too Many Requests` | Rate limit exceeded |
+| `503 Service Unavailable` | metaphorpsum.com unreachable after 3 retries |
+| `504 Gateway Timeout` | Upstream did not respond within 45 seconds |
 
 ---
 
@@ -179,7 +186,11 @@ Searches stored paragraphs using PostgreSQL full-text search.
 }
 ```
 
-**Error `422 Unprocessable Entity`:** Returned for empty word list or invalid operator.
+| Status | Condition |
+|---|---|
+| `200 OK` | Success (empty `results` list if no matches) |
+| `422 Unprocessable Entity` | Empty word list or invalid operator |
+| `429 Too Many Requests` | Rate limit exceeded (60 req/min per IP) |
 
 ---
 
@@ -210,6 +221,14 @@ Returns definitions for the top-10 most frequently occurring (non-stop) words ac
 ```
 
 Common English stop words ("the", "a", "of", "is", …) are excluded from the frequency count before selecting the top 10.
+
+**Rate limit:** 20 requests / minute per IP.
+
+| Status | Condition |
+|---|---|
+| `200 OK` | Success |
+| `429 Too Many Requests` | Rate limit exceeded |
+| `504 Gateway Timeout` | Dictionary API did not respond within 20 seconds |
 
 ---
 
@@ -289,6 +308,7 @@ atlas-text-service/
 │       ├── schemas.py             # Pydantic request/response models
 │       ├── dependencies.py        # FastAPI Depends() DI graph
 │       ├── routes.py              # Endpoint handlers
+│       ├── limiter.py             # slowapi rate-limiter singleton
 │       └── middleware.py          # RequestID middleware + JSON logging
 ├── tests/
 │   ├── conftest.py                # Shared fixtures (testcontainers, fake adapters)
@@ -356,7 +376,7 @@ source .venv/bin/activate
 DATABASE_URL=postgresql+asyncpg://x:x@localhost/x REDIS_URL=redis://localhost/0 \
   pytest tests/unit/ -v
 
-# Full suite — 33 unit + 15 integration (requires Docker)
+# Full suite — 33 unit + 19 integration (requires Docker)
 DATABASE_URL=postgresql+asyncpg://x:x@localhost/x REDIS_URL=redis://localhost/0 \
   pytest tests/ -v
 
@@ -366,6 +386,8 @@ DATABASE_URL=postgresql+asyncpg://x:x@localhost/x REDIS_URL=redis://localhost/0 
 ```
 
 > **Note:** `DATABASE_URL` and `REDIS_URL` must be set as environment variables to satisfy pydantic-settings validation on import. Integration tests override them internally with the testcontainers URLs — the values above are never used to make real connections during the test run.
+
+Rate limiting is automatically disabled during tests via an `autouse` fixture (`tests/conftest.py`) — all tests share the `127.0.0.1` IP, which would exhaust the per-minute window mid-session.
 
 ### Test strategy
 
