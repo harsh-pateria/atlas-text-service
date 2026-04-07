@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
+from src.core.config import settings
 from src.domain.entities import SearchOperator
 
 
@@ -12,10 +13,10 @@ class SearchRequest(BaseModel):
     operator: SearchOperator = SearchOperator.AND
     page: int = Field(default=1, ge=1, description="Page number (1-indexed)")
     page_size: int = Field(
-        default=20,
+        default=settings.SEARCH_DEFAULT_PAGE_SIZE,
         ge=1,
-        le=100,
-        description="Results per page (max 100)",
+        le=settings.SEARCH_MAX_PAGE_SIZE,
+        description=f"Results per page (max {settings.SEARCH_MAX_PAGE_SIZE})",
     )
 
     @field_validator("words", mode="before")

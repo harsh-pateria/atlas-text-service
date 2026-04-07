@@ -7,7 +7,7 @@ a fake so no external HTTP call is made during testing.
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import FailingTextFetcher, FakeTextFetcher
+from tests.conftest import FailingTextFetcher
 
 
 @pytest.mark.integration

@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from src.domain.entities import DictionaryEntry, Paragraph, WordDefinition
+from src.domain.entities import DictionaryEntry
 from src.domain.interfaces import CachePort, DictionaryPort, TextFetcherPort
 
 
@@ -105,36 +105,6 @@ class FakeCache(CachePort):
     async def is_available(self) -> bool:
         return self._available
 
-
-@pytest.fixture
-def fake_text_fetcher() -> FakeTextFetcher:
-    return FakeTextFetcher()
-
-
-@pytest.fixture
-def fake_dictionary_client() -> FakeDictionaryClient:
-    sample_entry = DictionaryEntry(
-        word="alpha",
-        phonetic="/ˈælfə/",
-        definitions=[
-            WordDefinition(
-                part_of_speech="noun",
-                definition="The first letter of the Greek alphabet.",
-                example="Alpha is often used to denote the first in a series.",
-            )
-        ],
-    )
-    return FakeDictionaryClient({"alpha": sample_entry})
-
-
-@pytest.fixture
-def fake_cache() -> FakeCache:
-    return FakeCache(available=True)
-
-
-@pytest.fixture
-def fake_cache_unavailable() -> FakeCache:
-    return FakeCache(available=False)
 
 
 # ---------------------------------------------------------------------------
